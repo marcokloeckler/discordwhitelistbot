@@ -185,10 +185,11 @@ async function handleWhitelistSubmit(interaction) {
     }
     if (response.includes('added') && response.includes('whitelist')) {
         await interaction.member.roles.add(role);
-        return interaction.reply({
+        await interaction.reply({
             content: `${username} wurde zur Whitelist hinzugefügt!`,
             flags: MessageFlags.SuppressNotifications,
         });
+        return movePanelToBottom(interaction);
     }
     return ephemeral('Etwas ist schief gelaufen! Bitte versuche es in ein paar Minuten erneut!');
 }
@@ -221,19 +222,30 @@ function showWhitelistModal(interaction) {
 
 // Posts the permanent message with the button. The button keeps working after restarts,
 // because clicks are matched by its customId, not by the message.
-async function postWhitelistPanel(interaction) {
-    const button = new ButtonBuilder()
+const WHITELIST_PANEL = {
+    content: `**Minecraft Whitelist**\nDu hast die Rolle **${REQUIRED_ROLE}**? Klick auf den Button und gib deinen Minecraft-Namen ein.`,
+    components: [new ActionRowBuilder().addComponents(new ButtonBuilder()
         .setCustomId('whitelist-open')
         // Discord buttons have one fixed height; a longer label and an emoji are the only way to make it bigger
         .setLabel('Jetzt für die Minecraft-Whitelist anmelden')
         .setEmoji('⛏️')
-        .setStyle(ButtonStyle.Success);
+        .setStyle(ButtonStyle.Success))],
+};
 
-    await interaction.channel.send({
-        content: `**Minecraft Whitelist**\nDu hast die Rolle **${REQUIRED_ROLE}**? Klick auf den Button und gib deinen Minecraft-Namen ein.`,
-        components: [new ActionRowBuilder().addComponents(button)],
-    });
+async function postWhitelistPanel(interaction) {
+    await interaction.channel.send(WHITELIST_PANEL);
     return interaction.reply({content: 'Whitelist-Button gepostet.', flags: MessageFlags.Ephemeral});
+}
+
+// Keeps the button the latest message: the success log just pushed it up, so move it below.
+// shortcut: two people submitting at the same moment can leave two buttons; delete the extra by hand.
+async function movePanelToBottom(interaction) {
+    try {
+        await interaction.message?.delete(); // the panel message whose button opened this modal
+        await interaction.channel.send(WHITELIST_PANEL);
+    } catch (error) {
+        console.error('Moving the whitelist button failed:', error);
+    }
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
