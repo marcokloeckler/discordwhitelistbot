@@ -10,6 +10,9 @@ import {
     TextInputBuilder,
     TextInputStyle,
     LabelBuilder,
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
 } from 'discord.js';
 import {Rcon} from 'rcon-client';
 
@@ -193,7 +196,7 @@ async function handleWhitelistSubmit(interaction) {
 function showWhitelistModal(interaction) {
     if (!interaction.member.roles.cache.some(role => role.name === REQUIRED_ROLE)) {
         return interaction.reply({
-            content: 'Du hast nicht die nötige Rolle, um diesen Command zu nutzen!',
+            content: 'Du hast nicht die nötige Rolle, um dich zu whitelisten!',
             flags: MessageFlags.Ephemeral,
         });
     }
@@ -216,12 +219,32 @@ function showWhitelistModal(interaction) {
     return interaction.showModal(modal);
 }
 
+// Posts the permanent message with the button. The button keeps working after restarts,
+// because clicks are matched by its customId, not by the message.
+async function postWhitelistPanel(interaction) {
+    const button = new ButtonBuilder()
+        .setCustomId('whitelist-open')
+        // Discord buttons have one fixed height; a longer label and an emoji are the only way to make it bigger
+        .setLabel('Jetzt für die Minecraft-Whitelist anmelden')
+        .setEmoji('⛏️')
+        .setStyle(ButtonStyle.Success);
+
+    await interaction.channel.send({
+        content: `**Minecraft Whitelist**\nDu hast die Rolle **${REQUIRED_ROLE}**? Klick auf den Button und gib deinen Minecraft-Namen ein.`,
+        components: [new ActionRowBuilder().addComponents(button)],
+    });
+    return interaction.reply({content: 'Whitelist-Button gepostet.', flags: MessageFlags.Ephemeral});
+}
+
 client.on(Events.InteractionCreate, async (interaction) => {
+    if (interaction.isButton() && interaction.customId === 'whitelist-open') {
+        return showWhitelistModal(interaction);
+    }
     if (interaction.isModalSubmit() && interaction.customId === 'whitelist-modal') {
         return handleWhitelistSubmit(interaction);
     }
-    if (interaction.isChatInputCommand() && interaction.commandName === 'whitelist') {
-        return showWhitelistModal(interaction);
+    if (interaction.isChatInputCommand() && interaction.commandName === 'whitelist-panel') {
+        return postWhitelistPanel(interaction);
     }
 });
 

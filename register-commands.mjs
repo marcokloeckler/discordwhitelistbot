@@ -1,12 +1,13 @@
-import { REST, Routes, InteractionContextType } from 'discord.js';
+import { REST, Routes, InteractionContextType, PermissionFlagsBits } from 'discord.js';
 import 'dotenv/config';
 console.log('Token exists:', !!process.env.DISCORD_TOKEN);
 console.log('Client ID exists:', !!process.env.DISCORD_CLIENT_ID);
 const commands = [
   {
-    name: 'whitelist',
-    description: 'Open a whitelist Modal to enter your Username',
+    name: 'whitelist-panel',
+    description: 'Post the whitelist button in this channel',
     contexts: [InteractionContextType.Guild], // the handler needs guild roles, so no DMs
+    default_member_permissions: PermissionFlagsBits.ManageGuild.toString(), // admins only
   },
 ];
 
