@@ -1,13 +1,13 @@
-import { Client, REST, Routes } from 'discord.js';
+import { REST, Routes, InteractionContextType } from 'discord.js';
 import 'dotenv/config';
 console.log('Token exists:', !!process.env.DISCORD_TOKEN);
 console.log('Client ID exists:', !!process.env.DISCORD_CLIENT_ID);
-console.log('Token first 20 chars:', process.env.DISCORD_TOKEN?.substring(0, 20));
 const commands = [
-  // {
-    // name: 'whitelist',
-    // description: 'Open a whitelist Modal to enter your Username',
-  // },
+  {
+    name: 'whitelist',
+    description: 'Open a whitelist Modal to enter your Username',
+    contexts: [InteractionContextType.Guild], // the handler needs guild roles, so no DMs
+  },
 ];
 
 const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);

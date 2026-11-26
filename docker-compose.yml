@@ -7,12 +7,17 @@ services:
     environment:
       - DISCORD_TOKEN=${DISCORD_TOKEN}
       - DISCORD_CLIENT_ID=${DISCORD_CLIENT_ID}
-      # - RCON_HOST=
-      # - RCON_PORT=
-      # - RCON_PASSWORD=${RCON_PASSWORD}
-    # external_links:
-      # - folia
-# networks:
-  # default:
-    # external: true
-    # name: winter25-folia-gqcqwv_default
+      - TWITCH_CLIENT_ID=${TWITCH_CLIENT_ID}
+      - TWITCH_TOKEN=${TWITCH_TOKEN}
+      - TWITCH_USER=${TWITCH_USER}
+      # RCON stays inside the private minecraft-rcon network, never published to the host or internet
+      - RCON_HOST=${RCON_HOST} # must be the Minecraft container name
+      - RCON_PORT=${RCON_PORT:-25575}
+      - RCON_PASSWORD=${RCON_PASSWORD}
+    networks:
+      - minecraft-rcon
+
+networks:
+  minecraft-rcon: # Must be the Docker network shared with Minecraft
+    name: ${RCON_NETWORK}
+    external: true # created by the Minecraft server's compose file

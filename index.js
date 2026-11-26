@@ -1,220 +1,228 @@
 import 'dotenv/config';
-import {Client, GatewayIntentBits, Events, REST} from 'discord.js';
-import 'express';
-import 'axios';
+import {
+    Client,
+    GatewayIntentBits,
+    Events,
+    ActivityType,
+    PresenceUpdateStatus,
+    MessageFlags,
+    ModalBuilder,
+    TextInputBuilder,
+    TextInputStyle,
+    LabelBuilder,
+} from 'discord.js';
+import {Rcon} from 'rcon-client';
 
 const status_array = ['Waiting...', 'Lurking...', 'Sleeping...', 'Bouncing...'];
-var twitchUser = process.env.TWITCH_USER;
+const twitchUser = process.env.TWITCH_USER;
+const CHECK_INTERVAL_MS = 30_000;
 
 const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-  ],
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.MessageContent, // privileged: must be enabled in the Developer Portal
+    ],
 });
 
 //  Twitch
+let twitchToken = null;
+
 async function getAppAccessToken() {
-  console.log('Fetching token...')
-  const res = await fetch('https://id.twitch.tv/oauth2/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: process.env.TWITCH_CLIENT_ID,
-      client_secret: process.env.TWITCH_TOKEN,
-      grant_type: 'client_credentials',
-    }),
-  });
-  const data = await res.json();
-  twitchToken = data.access_token;
-  console.log('Twitch authenticated')
-  return twitchToken; //valid ~60 days
-}
-var twitchToken = await getAppAccessToken();
-console.log(twitchToken)
-
-async function GetOnlineState() {
-    const res = await fetch(`https://api.twitch.tv/helix/streams?user_login=${twitchUser}`, {
-      headers: {
-        'Client-Id': process.env.TWITCH_CLIENT_ID,
-        'Authorization': `Bearer ${twitchToken}`
-      }
+    console.log('Fetching Twitch token...');
+    const res = await fetch('https://id.twitch.tv/oauth2/token', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: new URLSearchParams({
+            client_id: process.env.TWITCH_CLIENT_ID,
+            client_secret: process.env.TWITCH_TOKEN,
+            grant_type: 'client_credentials',
+        }),
     });
-    const data = await res.json();
-    const streamData = data.data;
-
-    if (!streamData || streamData.length === 0) {
-        return null;
+    if (!res.ok) {
+        throw new Error(`Twitch auth failed: ${res.status} ${await res.text()}`);
     }
-    return streamData[0];
+    const data = await res.json();
+    twitchToken = data.access_token;
+    console.log('Twitch authenticated');
 }
 
-var streamData = await GetOnlineState();
-console.log(streamData);
+async function getOnlineState(retry = true) {
+    if (!twitchToken) await getAppAccessToken();
+    const res = await fetch(`https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(twitchUser)}`, {
+        headers: {
+            'Client-Id': process.env.TWITCH_CLIENT_ID,
+            'Authorization': `Bearer ${twitchToken}`,
+        },
+    });
 
-const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+    // Token expired or revoked: fetch a new one and try once more
+    if (res.status === 401 && retry) {
+        twitchToken = null;
+        return getOnlineState(false);
+    }
+    if (!res.ok) {
+        throw new Error(`Twitch stream lookup failed: ${res.status} ${await res.text()}`);
+    }
+
+    const {data} = await res.json();
+    return data && data.length > 0 ? data[0] : null;
+}
+
 //  Discord
-client.once(Events.ClientReady, (c) => {
-  const Guilds = client.guilds.cache.map(guild => guild.id);
-    const clientId = client.id
-  console.log(`Bot is online as ${c.user.tag}`);
-  client.user.setPresence({ activities: [{ name: 'Booting up...', type: 0 }], status: 'idle' });
-});
-
-client.on('clientReady', () => {
-
-
-  setInterval(async() => {
-      console.log("Checking...")
-      const streamData = await GetOnlineState();
+async function updatePresence() {
+    let streamData;
+    try {
+        streamData = await getOnlineState();
+    } catch (error) {
+        console.error('Twitch check failed:', error.message);
+        return; // keep the current presence, try again next interval
+    }
 
     if (streamData) {
-      console.log('true');
         client.user.setPresence({
             activities: [{
-                name: `${streamData.user_name} - ${streamData.game_name}`, type: 1, url: `https://twitch.tv/${streamData.user_login}`
-            }], status: 'web'
-        })
-      return;
-    } else {
-      console.log(`${twitchUser} ist offline`)
+                name: `${streamData.user_name} - ${streamData.game_name}`,
+                type: ActivityType.Streaming,
+                url: `https://twitch.tv/${streamData.user_login}`,
+            }],
+            status: PresenceUpdateStatus.Online,
+        });
+        console.log(`${twitchUser} is live`);
+        return;
     }
+
     const status = status_array[Math.floor(Math.random() * status_array.length)];
-    client.user.setPresence({ activities: [{ name: status, type: 0 }], status: 'idle' });
-    client.user.setStatus('idle');
-    console.log(`Status changed to ${status}`);
-  }, 30000);
+    client.user.setPresence({
+        activities: [{name: status, type: ActivityType.Playing}],
+        status: PresenceUpdateStatus.Idle,
+    });
+    console.log(`${twitchUser} ist offline. Status changed to ${status}`);
+}
+
+client.once(Events.ClientReady, (c) => {
+    console.log(`Bot is online as ${c.user.tag}`);
+    c.user.setPresence({
+        activities: [{name: 'Booting up...', type: ActivityType.Playing}],
+        status: PresenceUpdateStatus.Idle,
+    });
+
+    updatePresence();
+    setInterval(updatePresence, CHECK_INTERVAL_MS);
 });
 
 client.on(Events.MessageCreate, async (message) => {
-  // Ignore messages from bots
-  if (message.author.bot) return;
+    // Ignore messages from bots
+    if (message.author.bot) return;
 
-  // Simple ping command
-  if (message.content === '!ping') {
-      await message.reply('Pong!');
-      console.log(twitchToken)
-  }
+    // Simple ping command
+    if (message.content === '!ping') {
+        await message.reply('Pong!');
+    }
 });
 
+//  Whitelist
+const REQUIRED_ROLE = 'Twitch Subscriber';
+const WHITELIST_ROLE = 'Whitelisted';
+
+async function whitelistAdd(username) {
+    const rcon = await Rcon.connect({
+        host: process.env.RCON_HOST,
+        port: parseInt(process.env.RCON_PORT, 10),
+        password: process.env.RCON_PASSWORD,
+    });
+    try {
+        return (await rcon.send(`whitelist add ${username}`)).toLowerCase();
+    } finally {
+        await rcon.end();
+    }
+}
+
+async function handleWhitelistSubmit(interaction) {
+    const ephemeral = (content) => interaction.reply({content, flags: MessageFlags.Ephemeral});
+
+    const username = interaction.fields.getTextInputValue('minecraft-username').trim();
+    // Also the guard against RCON command injection: only plain names reach the server
+    if (!/^[a-zA-Z0-9_]{3,16}$/.test(username)) {
+        return ephemeral('Username ungültig!');
+    }
+
+    let role = interaction.guild.roles.cache.find(r => r.name === WHITELIST_ROLE);
+    if (!role) {
+        try {
+            role = await interaction.guild.roles.create({
+                name: WHITELIST_ROLE,
+                reason: 'Automatisch erstellte Rolle für Whitelisting (Morningstar)',
+            });
+            console.log('Missing role. Role created!');
+        } catch (error) {
+            console.error('Role creation failed:', error);
+            return ephemeral('Erstellen der Rolle fehlgeschlagen. Überprüfe die Permissions!');
+        }
+    }
+
+    if (interaction.member.roles.cache.has(role.id)) {
+        return ephemeral('Du hast bereits einen Account gewhitelisted');
+    }
+
+    let response;
+    try {
+        response = await whitelistAdd(username);
+    } catch (error) {
+        console.error('RCON error:', error);
+        return ephemeral('Verbindung zum Server fehlgeschlagen.\nVersuche es in ein paar Minuten erneut oder melde dich beim Server-Team');
+    }
+    console.log(`RCON: ${response}`);
+
+    if (response.includes('already whitelisted')) {
+        return ephemeral('Dieser Username ist bereits auf der Whitelist');
+    }
+    if (response.includes('does not exist')) {
+        return ephemeral('User nicht gefunden!\nBist du sicher, dass der Username richtig ist?');
+    }
+    if (response.includes('added') && response.includes('whitelist')) {
+        await interaction.member.roles.add(role);
+        return interaction.reply({
+            content: `${username} wurde zur Whitelist hinzugefügt!`,
+            flags: MessageFlags.SuppressNotifications,
+        });
+    }
+    return ephemeral('Etwas ist schief gelaufen! Bitte versuche es in ein paar Minuten erneut!');
+}
+
+function showWhitelistModal(interaction) {
+    if (!interaction.member.roles.cache.some(role => role.name === REQUIRED_ROLE)) {
+        return interaction.reply({
+            content: 'Du hast nicht die nötige Rolle, um diesen Command zu nutzen!',
+            flags: MessageFlags.Ephemeral,
+        });
+    }
+
+    const usernameInput = new TextInputBuilder()
+        .setCustomId('minecraft-username')
+        .setStyle(TextInputStyle.Short)
+        .setPlaceholder('Gib deinen Minecraft-Namen hier ein')
+        .setRequired(true)
+        .setMinLength(3)
+        .setMaxLength(16);
+
+    const modal = new ModalBuilder()
+        .setCustomId('whitelist-modal')
+        .setTitle('Minecraft Whitelist')
+        .addLabelComponents(new LabelBuilder()
+            .setLabel('Minecraft Username')
+            .setTextInputComponent(usernameInput));
+
+    return interaction.showModal(modal);
+}
+
 client.on(Events.InteractionCreate, async (interaction) => {
-
-//   if (interaction.isModalSubmit()) {
-//     if (interaction.customId === 'whitelist-modal') {
-//       let role = interaction.guild.roles.cache.find(r => r.name === "Whitelisted");
-
-//       if (!role) {
-//         try {
-//           role = await interaction.guild.roles.create({
-//             name: 'Whitelisted',
-//             color: 'White',
-//             reason: 'Automatisch erstellte rolle für whitelisting (Morningstar)'
-//           });
-//           console.log('Missing Role. Role Created!');
-//         } catch (error) {
-//           await interaction.reply({
-//             content: 'Erstellen der Rolle fehlgeschlagen. Überprüfe die permissions!',
-//             flags: [64] // 64 -- Ephemeral
-//           });
-//           return;
-//         }
-//       }
-//       const username = interaction.fields.getTextInputValue('minecraft-username');
-//       const isValid = /^[a-zA-Z0-9_]{3,16}$/.test(username);
-
-//       if (!isValid) {
-//         await interaction.reply({
-//           content: 'Username ungültig!',
-//           flags: [64] // 64 -- Ephemeral
-//         });
-//         return;
-//       }
-
-//       if (interaction.member.roles.cache.has(role.id)) {
-//         await interaction.reply({
-//           content: 'Du hast bereits einen Account gewhitelisted',
-//           flags: [64] // 64 -- Ephemeral
-//         });
-//         return;
-//       }
-
-//       try {
-//         const rcon = await Rcon.connect({
-//           host: process.env.RCON_HOST,
-//           port: parseInt(process.env.RCON_PORT),
-//           password: process.env.RCON_PASSWORD
-//         });
-
-//         const response = await rcon.send(`whitelist add ${username}`);
-//         await rcon.end();
-//         console.log( response )
-//         if (response.toLowerCase().includes('already whitelisted')) {
-//           await interaction.reply({
-//             content: 'Dieser Username ist bereits auf der Whitelist',
-//             flags: [64] // 64 -- Ephemeral
-//           });
-//           return;
-//         } else if (response.toLowerCase().includes('does not exist')) {
-//           await interaction.reply({
-//             content: 'User nicht gefunden!\nBist du sicher dass der Username richtig ist?',
-//             flags: [64] // 64 -- Ephemeral
-//           });
-//           return;
-//         } else if (response.toLowerCase().includes('added') && response.toLowerCase().includes('whitelist')) {
-//           await interaction.member.roles.add(role);
-//           await interaction.reply({
-//           content: `${username} wurde zur Whitelist hinzugefügt!`,
-//           flags: [4096] // 4096 -- Silent Message
-//           });
-//         } else {
-//           await interaction.reply({
-//           content: `Etwas ist schief gelaufen! Bitte Versuche es in ein paar Minuten erneut!`,
-//           flags: [64] // 64 -- Ephemeral
-//           });
-//           console.log(`Unusual RCON response \nResponse: ${response}`)
-//         }
-//       } catch (error) {
-//         console.error('RCON error:', error);
-//         await interaction.reply({
-//           content: 'Verbindung zum Server fehlgeschlagen.\nVersuche es in ein paar Minuten erneut oder melde dich beim Server-Team',
-//           flags: [64] // 64 -- Ephemeral
-//         });
-//       }
-//       return;
-//     }
-//   }
-
-  // Handle slash commands
-  if (!interaction.isChatInputCommand()) {
-    return;
-  }
-
-  // if (interaction.commandName === 'whitelist') {
-  //   if (interaction.member.roles.cache.some(role => role.name === 'Twitch Subscriber' )) {
-  //     const modal = new ModalBuilder()
-  //       .setCustomId('whitelist-modal')
-  //       .setTitle('Minecraft Whitelist');
-
-  //     const usernameInput = new TextInputBuilder()
-  //       .setCustomId('minecraft-username')
-  //       .setLabel('Minecraft Username')
-  //       .setStyle(TextInputStyle.Short)
-  //       .setPlaceholder('Gebe deinen Minecraft-Namen hier ein')
-  //       .setRequired(true)
-  //       .setMinLength(3)
-  //       .setMaxLength(16);
-
-  //     const row = new ActionRowBuilder().addComponents(usernameInput);
-  //     modal.addComponents(row);
-  //     await interaction.showModal(modal);
-  //   } else {
-  //     await interaction.reply({
-  //       content: 'Du hast nicht die nötige Rolle um diesen Command zu nutzen!',
-  //       flags: [64] // 64 -- Ephemeral
-  //     });
-  //   }
-  // }
+    if (interaction.isModalSubmit() && interaction.customId === 'whitelist-modal') {
+        return handleWhitelistSubmit(interaction);
+    }
+    if (interaction.isChatInputCommand() && interaction.commandName === 'whitelist') {
+        return showWhitelistModal(interaction);
+    }
 });
 
 client.login(process.env.DISCORD_TOKEN);
