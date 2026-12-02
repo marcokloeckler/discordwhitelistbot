@@ -17,8 +17,9 @@ import {
 import {Rcon} from 'rcon-client';
 
 const status_array = ['Waiting...', 'Lurking...', 'Sleeping...', 'Bouncing...'];
-const twitchUser = process.env.TWITCH_USER;
-const CHECK_INTERVAL_MS = 30_000;
+// Comma-separated; when several are live, the status switches between them every check
+const twitchUsers = (process.env.TWITCH_USER ?? '').split(',').map(u => u.trim().toLowerCase()).filter(Boolean);
+const CHECK_INTERVAL_MS = 10_000; // 6 Twitch requests a minute, far below its 800/min limit
 // Only these servers may use the whitelist, so nobody can invite the bot elsewhere and whitelist themselves
 const ALLOWED_GUILD_IDS = new Set((process.env.ALLOWED_GUILD_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean));
 if (ALLOWED_GUILD_IDS.size === 0) {
@@ -55,9 +56,13 @@ async function getAppAccessToken() {
     console.log('Twitch authenticated');
 }
 
-async function getOnlineState(retry = true) {
+// Returns the live streams from TWITCH_USER, in list order
+async function getLiveStreams(retry = true) {
+    if (twitchUsers.length === 0) return []; // without user_login Twitch would return random top streams
     if (!twitchToken) await getAppAccessToken();
-    const res = await fetch(`https://api.twitch.tv/helix/streams?user_login=${encodeURIComponent(twitchUser)}`, {
+    // shortcut: Twitch accepts at most 100 logins per request, split the list if it ever grows past that
+    const query = new URLSearchParams([...twitchUsers.map(u => ['user_login', u]), ['first', '100']]);
+    const res = await fetch(`https://api.twitch.tv/helix/streams?${query}`, {
         headers: {
             'Client-Id': process.env.TWITCH_CLIENT_ID,
             'Authorization': `Bearer ${twitchToken}`,
@@ -67,27 +72,31 @@ async function getOnlineState(retry = true) {
     // Token expired or revoked: fetch a new one and try once more
     if (res.status === 401 && retry) {
         twitchToken = null;
-        return getOnlineState(false);
+        return getLiveStreams(false);
     }
     if (!res.ok) {
         throw new Error(`Twitch stream lookup failed: ${res.status} ${await res.text()}`);
     }
 
-    const {data} = await res.json();
-    return data && data.length > 0 ? data[0] : null;
+    const {data = []} = await res.json();
+    // Twitch returns streams in its own order; sorting by our list keeps the rotation stable
+    return twitchUsers.map(u => data.find(s => s.user_login.toLowerCase() === u)).filter(Boolean);
 }
 
 //  Discord
+let rotation = 0;
+
 async function updatePresence() {
-    let streamData;
+    let liveStreams;
     try {
-        streamData = await getOnlineState();
+        liveStreams = await getLiveStreams();
     } catch (error) {
         console.error('Twitch check failed:', error.message);
         return; // keep the current presence, try again next interval
     }
 
-    if (streamData) {
+    if (liveStreams.length > 0) {
+        const streamData = liveStreams[rotation++ % liveStreams.length];
         client.user.setPresence({
             activities: [{
                 name: `${streamData.user_name} - ${streamData.game_name}`,
@@ -96,7 +105,7 @@ async function updatePresence() {
             }],
             status: PresenceUpdateStatus.Online,
         });
-        console.log(`${twitchUser} is live`);
+        console.log(`${streamData.user_name} is live`);
         return;
     }
 
@@ -105,7 +114,7 @@ async function updatePresence() {
         activities: [{name: status, type: ActivityType.Playing}],
         status: PresenceUpdateStatus.Idle,
     });
-    console.log(`${twitchUser} ist offline. Status changed to ${status}`);
+    console.log(`${twitchUsers.join(', ') || 'Niemand'} offline. Status changed to ${status}`);
 }
 
 client.once(Events.ClientReady, (c) => {
