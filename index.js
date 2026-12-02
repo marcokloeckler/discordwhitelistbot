@@ -19,6 +19,11 @@ import {Rcon} from 'rcon-client';
 const status_array = ['Waiting...', 'Lurking...', 'Sleeping...', 'Bouncing...'];
 const twitchUser = process.env.TWITCH_USER;
 const CHECK_INTERVAL_MS = 30_000;
+// Only these servers may use the whitelist, so nobody can invite the bot elsewhere and whitelist themselves
+const ALLOWED_GUILD_IDS = new Set((process.env.ALLOWED_GUILD_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean));
+if (ALLOWED_GUILD_IDS.size === 0) {
+    console.warn('ALLOWED_GUILD_IDS is empty: the whitelist is blocked in every server');
+}
 
 const client = new Client({
     intents: [
@@ -249,6 +254,14 @@ async function movePanelToBottom(interaction) {
 }
 
 client.on(Events.InteractionCreate, async (interaction) => {
+    if (!ALLOWED_GUILD_IDS.has(interaction.guildId)) {
+        console.warn(`Blocked interaction from guild ${interaction.guildId} by ${interaction.user.tag}`);
+        if (!interaction.isRepliable()) return;
+        return interaction.reply({
+            content: 'Dieser Bot ist auf diesem Server nicht freigeschaltet.',
+            flags: MessageFlags.Ephemeral,
+        });
+    }
     if (interaction.isButton() && interaction.customId === 'whitelist-open') {
         return showWhitelistModal(interaction);
     }
